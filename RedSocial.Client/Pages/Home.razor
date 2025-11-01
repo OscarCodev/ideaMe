@@ -1,0 +1,340 @@
+@page "/"
+@using RedSocial.Client.Models
+@using RedSocial.Client.Services
+@inject IAuthService AuthService
+@inject IPostService PostService
+@inject ISignalRService SignalRService
+@inject NavigationManager Navigation
+@inject CustomAuthStateProvider AuthStateProvider
+@implements IDisposable
+
+<div>
+    <nav class="navbar">
+        <div class="navbar-content">
+            <div class="logo">
+                <i class="fas fa-lightbulb"></i> ideaMe 
+                <span class="realtime-badge">?? En Vivo</span>
+            </div>
+            @if (currentUser != null)
+            {
+                <div class="user-info">
+                    <img src="@currentUser.Avatar" alt="@currentUser.Username" class="avatar" />
+                    <span>@currentUser.Username</span>
+                    <button class="btn btn-secondary" @onclick="HandleLogout">
+                        <i class="fas fa-sign-out-alt"></i> Salir
+                    </button>
+                </div>
+            }
+        </div>
+    </nav>
+
+    <div class="container">
+        @if (currentUser == null)
+        {
+            <div class="card text-center" style="margin-top: 2rem;">
+                <h2>Bienvenido a ideaMe</h2>
+                <p style="color: var(--text-secondary); margin: 1rem 0;">Únete a nuestra comunidad y comparte tus ideas</p>
+                <div style="display: flex; gap: 1rem; justify-content: center; margin-top: 1.5rem;">
+                    <button class="btn btn-primary" @onclick='() => Navigation.NavigateTo("/login")'>
+                        <i class="fas fa-sign-in-alt"></i> Iniciar Sesión
+                    </button>
+                    <button class="btn btn-secondary" @onclick='() => Navigation.NavigateTo("/register")'>
+                        <i class="fas fa-user-plus"></i> Registrarse
+                    </button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <div class="card" style="margin-top: 2rem;">
+                <h3 style="margin-bottom: 1rem;"><i class="fas fa-edit"></i> ¿Qué estás pensando?</h3>
+                <textarea class="form-control" @bind="newPostContent" placeholder="Comparte tus ideas..." maxlength="500"></textarea>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 1rem;">
+                    <small style="color: var(--text-secondary);">@newPostContent.Length / 500</small>
+                    <button class="btn btn-primary" @onclick="CreatePost" disabled="@(string.IsNullOrWhiteSpace(newPostContent))">
+                        <i class="fas fa-paper-plane"></i> Publicar
+                    </button>
+                </div>
+            </div>
+
+            @if (isLoadingPosts)
+            {
+                <div style="text-align: center; padding: 2rem;">
+                    <div class="loading-spinner" style="margin: 0 auto;"></div>
+                </div>
+            }
+            else if (posts.Count == 0)
+            {
+                <div class="card text-center">
+                    <h3><i class="fas fa-inbox"></i> No hay publicaciones aún</h3>
+                    <p style="color: var(--text-secondary);">¡Sé el primero en compartir algo!</p>
+                </div>
+            }
+            else
+            {
+                @foreach (var post in posts)
+                {
+                    <div class="post-card">
+                        <div class="post-header">
+                            <img src="@post.User.Avatar" alt="@post.User.Username" class="post-avatar" />
+                            <div class="post-info">
+                                <h4>@post.User.Username</h4>
+                                <small><i class="far fa-clock"></i> @GetTimeAgo(post.CreatedAt)</small>
+                            </div>
+                            @if (post.User.Id == currentUser.Id)
+                            {
+                                <button class="btn btn-danger" style="margin-left: auto;" @onclick="() => DeletePost(post.Id)">
+                                    <i class="fas fa-trash-alt"></i> Eliminar
+                                </button>
+                            }
+                        </div>
+
+                        <div class="post-content">
+                            @post.Content
+                        </div>
+
+                        <div class="post-actions">
+                            <button class="action-btn @(post.IsLikedByCurrentUser ? "liked" : "")" @onclick="() => ToggleLike(post.Id)">
+                                <i class="@(post.IsLikedByCurrentUser ? "fas fa-heart" : "far fa-heart")"></i> @post.LikesCount
+                            </button>
+                            <button class="action-btn" @onclick="() => ToggleComments(post.Id)">
+                                <i class="far fa-comment"></i> @post.CommentsCount
+                            </button>
+                        </div>
+
+                        @if (expandedPostId == post.Id)
+                        {
+                            <div class="comments-section">
+                                @foreach (var comment in post.Comments)
+                                {
+                                    <div class="comment">
+                                        <img src="@comment.User.Avatar" alt="@comment.User.Username" class="comment-avatar" />
+                                        <div class="comment-content">
+                                            <div class="comment-header">
+                                                <span class="comment-author">@comment.User.Username</span>
+                                                <span class="comment-time"><i class="far fa-clock"></i> @GetTimeAgo(comment.CreatedAt)</span>
+                                            </div>
+                                            <div class="comment-text">@comment.Content</div>
+                                        </div>
+                                    </div>
+                                }
+
+                                <div class="comment-form">
+                                    <input type="text" class="comment-input" placeholder="Escribe un comentario..." 
+                                           @bind="commentInputs[post.Id]" 
+                                           @onkeypress="@(e => HandleCommentKeyPress(e, post.Id))" />
+                                    <button class="btn btn-primary" @onclick="() => AddComment(post.Id)">
+                                        <i class="fas fa-paper-plane"></i> Enviar
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+        }
+    </div>
+</div>
+
+@code {
+    private UserDto? currentUser;
+    private List<PostDto> posts = new();
+    private string newPostContent = string.Empty;
+    private Dictionary<int, string> commentInputs = new();
+    private int? expandedPostId = null;
+    private bool isLoadingPosts = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        currentUser = await AuthService.GetCurrentUser();
+        
+        if (currentUser != null)
+        {
+            await LoadPosts();
+            await InitializeSignalR();
+        }
+    }
+
+    private async Task InitializeSignalR()
+    {
+        var token = await AuthService.GetToken();
+        if (string.IsNullOrEmpty(token)) return;
+
+        // Suscribirse a eventos de SignalR
+        SignalRService.OnNewPost += HandleNewPost;
+        SignalRService.OnPostDeleted += HandlePostDeleted;
+        SignalRService.OnPostLiked += HandlePostLiked;
+        SignalRService.OnNewComment += HandleNewComment;
+
+        // Conectar a SignalR Hub
+        await SignalRService.StartConnection(token);
+    }
+
+    private void HandleNewPost(PostDto newPost)
+    {
+        // Solo agregar si no existe ya en la lista
+        if (!posts.Any(p => p.Id == newPost.Id))
+        {
+            posts.Insert(0, newPost);
+            commentInputs[newPost.Id] = string.Empty;
+            InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void HandlePostDeleted(int postId)
+    {
+        var post = posts.FirstOrDefault(p => p.Id == postId);
+        if (post != null)
+        {
+            posts.Remove(post);
+            commentInputs.Remove(postId);
+            if (expandedPostId == postId)
+            {
+                expandedPostId = null;
+            }
+            InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void HandlePostLiked(int postId, int likesCount)
+    {
+        var post = posts.FirstOrDefault(p => p.Id == postId);
+        if (post != null)
+        {
+            post.LikesCount = likesCount;
+            InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void HandleNewComment(int postId, CommentDto comment)
+    {
+        var post = posts.FirstOrDefault(p => p.Id == postId);
+        if (post != null)
+        {
+            // Solo agregar si no existe ya
+            if (!post.Comments.Any(c => c.Id == comment.Id))
+            {
+                post.Comments.Add(comment);
+                post.CommentsCount++;
+                InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private async Task LoadPosts()
+    {
+        isLoadingPosts = true;
+        posts = await PostService.GetPosts();
+        
+        foreach (var post in posts)
+        {
+            if (!commentInputs.ContainsKey(post.Id))
+            {
+                commentInputs[post.Id] = string.Empty;
+            }
+        }
+        
+        isLoadingPosts = false;
+    }
+
+    private async Task CreatePost()
+    {
+        if (string.IsNullOrWhiteSpace(newPostContent)) return;
+
+        var createPostDto = new CreatePostDto { Content = newPostContent };
+        var newPost = await PostService.CreatePost(createPostDto);
+
+        if (newPost != null)
+        {
+            newPostContent = string.Empty;
+            // SignalR notificará automáticamente a todos los clientes
+        }
+    }
+
+    private async Task ToggleLike(int postId)
+    {
+        var post = posts.FirstOrDefault(p => p.Id == postId);
+        if (post != null)
+        {
+            // Actualización optimista (UI instantánea)
+            post.IsLikedByCurrentUser = !post.IsLikedByCurrentUser;
+            post.LikesCount += post.IsLikedByCurrentUser ? 1 : -1;
+            StateHasChanged();
+        }
+        
+        await PostService.LikePost(postId);
+        // SignalR actualizará el conteo real a todos los clientes
+    }
+
+    private void ToggleComments(int postId)
+    {
+        expandedPostId = expandedPostId == postId ? null : postId;
+    }
+
+    private async Task AddComment(int postId)
+    {
+        if (!commentInputs.ContainsKey(postId) || string.IsNullOrWhiteSpace(commentInputs[postId]))
+            return;
+
+        var createCommentDto = new CreateCommentDto
+        {
+            Content = commentInputs[postId],
+            PostId = postId
+        };
+
+        var comment = await PostService.AddComment(postId, createCommentDto);
+
+        if (comment != null)
+        {
+            commentInputs[postId] = string.Empty;
+            // SignalR notificará automáticamente a todos los clientes
+        }
+    }
+
+    private async Task HandleCommentKeyPress(KeyboardEventArgs e, int postId)
+    {
+        if (e.Key == "Enter")
+        {
+            await AddComment(postId);
+        }
+    }
+
+    private async Task DeletePost(int postId)
+    {
+        var success = await PostService.DeletePost(postId);
+        // SignalR notificará automáticamente a todos los clientes
+    }
+
+    private async Task HandleLogout()
+    {
+        await SignalRService.StopConnection();
+        await AuthService.Logout();
+        AuthStateProvider.NotifyAuthenticationStateChanged();
+        Navigation.NavigateTo("/login");
+    }
+
+    private string GetTimeAgo(DateTime dateTime)
+    {
+        var timeSpan = DateTime.UtcNow - dateTime;
+
+        if (timeSpan.TotalMinutes < 1)
+            return "Ahora";
+        if (timeSpan.TotalMinutes < 60)
+            return $"Hace {(int)timeSpan.TotalMinutes}m";
+        if (timeSpan.TotalHours < 24)
+            return $"Hace {(int)timeSpan.TotalHours}h";
+        if (timeSpan.TotalDays < 7)
+            return $"Hace {(int)timeSpan.TotalDays}d";
+        
+        return dateTime.ToString("dd/MM/yyyy");
+    }
+
+    public void Dispose()
+    {
+        // Desuscribirse de eventos cuando el componente se destruye
+        SignalRService.OnNewPost -= HandleNewPost;
+        SignalRService.OnPostDeleted -= HandlePostDeleted;
+        SignalRService.OnPostLiked -= HandlePostLiked;
+        SignalRService.OnNewComment -= HandleNewComment;
+    }
+}

@@ -1,0 +1,88 @@
+@page "/register"
+@using RedSocial.Client.Models
+@using RedSocial.Client.Services
+@inject IAuthService AuthService
+@inject NavigationManager Navigation
+@inject CustomAuthStateProvider AuthStateProvider
+
+<div class="auth-container">
+    <div class="auth-card">
+        <h1 class="auth-title"><i class="fas fa-lightbulb"></i> ideaMe</h1>
+        <h2 style="text-align: center; margin-bottom: 2rem; color: var(--text-secondary); font-size: 1.2rem;">Crear Cuenta</h2>
+        
+        @if (!string.IsNullOrEmpty(errorMessage))
+        {
+            <div class="alert alert-danger">
+                <i class="fas fa-exclamation-circle"></i> @errorMessage
+            </div>
+        }
+
+        <EditForm Model="@registerModel" OnValidSubmit="@HandleRegister">
+            <div class="form-group">
+                <label class="form-label"><i class="fas fa-user"></i> Usuario</label>
+                <InputText class="form-control" @bind-Value="registerModel.Username" placeholder="Elige un nombre de usuario" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label"><i class="fas fa-envelope"></i> Email</label>
+                <InputText type="email" class="form-control" @bind-Value="registerModel.Email" placeholder="tu@email.com" />
+            </div>
+
+            <div class="form-group">
+                <label class="form-label"><i class="fas fa-lock"></i> Contraseña</label>
+                <InputText type="password" class="form-control" @bind-Value="registerModel.Password" placeholder="Crea una contraseña segura" />
+            </div>
+
+            <button type="submit" class="btn btn-primary" style="width: 100%;" disabled="@isLoading">
+                @if (isLoading)
+                {
+                    <span><i class="fas fa-spinner fa-spin"></i> Creando cuenta...</span>
+                }
+                else
+                {
+                    <span><i class="fas fa-user-plus"></i> Registrarse</span>
+                }
+            </button>
+        </EditForm>
+
+        <div class="text-center mt-3">
+            <span style="color: var(--text-secondary);">¿Ya tienes cuenta?</span>
+            <a href="/login" class="link"> Inicia sesión</a>
+        </div>
+    </div>
+</div>
+
+@code {
+    private RegisterDto registerModel = new();
+    private string errorMessage = string.Empty;
+    private bool isLoading = false;
+
+    private async Task HandleRegister()
+    {
+        isLoading = true;
+        errorMessage = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(registerModel.Username) || 
+            string.IsNullOrWhiteSpace(registerModel.Email) || 
+            string.IsNullOrWhiteSpace(registerModel.Password))
+        {
+            errorMessage = "Todos los campos son obligatorios";
+            isLoading = false;
+            return;
+        }
+
+        var result = await AuthService.Register(registerModel);
+
+        if (result != null)
+        {
+            AuthStateProvider.NotifyAuthenticationStateChanged();
+            Navigation.NavigateTo("/");
+        }
+        else
+        {
+            errorMessage = "Error al crear la cuenta. El usuario o email ya existen.";
+        }
+
+        isLoading = false;
+    }
+}
